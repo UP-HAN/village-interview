@@ -4,7 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { JOBS, TEXT } from './data.js';
 import { makePanel, makeCard, sound, wakeAudio } from './ui.js';
 import { Input } from './input.js';
-import { Talk, findQuestion, isRude, isHello, isConsent, isThanks } from './talk.js';
+import { Talk, questionList, findQuestion, isRude, isHello, isConsent, isThanks } from './talk.js';
 
 const EYE = 1.45, V = (x, y, z) => new THREE.Vector3(x, y, z), rad = THREE.MathUtils.degToRad;
 // 다시 시작하면(epoch가 바뀌면) 기다리던 이전 흐름은 깨어나지 않는다
@@ -232,7 +232,7 @@ async function interview(j, qs) {
   tip.visible = renderer.xr.isPresenting; talk.vr = renderer.xr.isPresenting; talk.show(true); talk.ready(false);
   const hint = (t) => { talk.note(t); drawTip(t); };
   const drawTip = (t) => tip.draw({ bg: 'rgba(38,50,58,.9)', blocks: [{ t, size: 0.03, weight: 700, color: '#fff' }] });
-  talk.onLive = drawTip;
+  talk.onLive = drawTip; talk.list = questionList(j, Object.values(TEXT).map((t) => t.q));
   // VR 안에서는 말하기·키보드 단추를 오른쪽에 둔다
   const vrBtns = [];
   if (talk.vr) {
@@ -371,6 +371,12 @@ addEventListener('resize', resize); resize();
 // ---------- 첫 화면 ----------
 const enter = () => { $('title').hidden = true; $('bar').hidden = false; };
 $('play').onclick = () => { wakeAudio(); enter(); start(); };
+// 말하기 준비: 마이크 허락을 미리 받고(VR 안에서는 허락 창을 누르기 어렵다) 인식 모델을 받아 둔다
+$('voice').onclick = async () => {
+  const b = $('voice'); b.disabled = true;
+  try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); } catch { b.disabled = false; b.textContent = '마이크를 허락하고 다시 누르기'; return; }
+  try { await talk.prepare((t) => { b.textContent = t; }); b.textContent = '말하기 준비 완료'; } catch { b.disabled = false; b.textContent = '준비 실패, 다시 누르기'; }
+};
 $('home').onclick = () => start();
 $('vr').onclick = async () => {
   wakeAudio();
@@ -382,6 +388,7 @@ $('vr').onclick = async () => {
 };
 placeRig(); renderer.setAnimationLoop(animate);
 await load();
+$('voice').hidden = !talk.canHear; if (await talk.kept()) { $('voice').textContent = '말하기 준비하기 (내려받음)'; }
 $('play').disabled = false; $('play').textContent = '화면으로 시작';
 if (navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false)) { $('vr').hidden = false; $('note').textContent = '헤드셋에서는 가고 싶은 곳을 가리키고 엄지와 검지를 맞댔다 떼면 이동합니다.'; }
 window.__vi = { frame: animate, input, ui, camera, chars, renderer, scene, get stage() { return stage; } }; // 점검용

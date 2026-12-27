@@ -1,4 +1,6 @@
 // 말(마이크)과 글(타자)로 대화하기: 입력을 받아 글로 바꾸고, 준비된 질문 가운데 뜻이 가장 가까운 것을 찾는다.
+import { Voice } from './voice.js';
+import { SAY, HELLO, CONSENT, THANKS, RUDE } from './phrases.js';
 const $ = (id) => document.getElementById(id);
 const flat = (s) => s.toLowerCase().replace(/[^0-9a-z가-힣]/g, '');
 const grams = (s) => { const r = new Set(); for (let i = 0; i < s.length - 1; i++) r.add(s.slice(i, i + 2)); return r; };
@@ -18,11 +20,27 @@ export const isHello = (text) => /안녕|반갑|반가|처음뵙|만나서|면�
 export const isConsent = (text) => /녹음|녹화|기록해도|적어도|메모해도|받아적|써도/.test(flat(text));
 export const isThanks = (text) => /고맙|고마워|고마웠|감사|안녕히/.test(flat(text));
 
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+// 알아들을 문장들. 어느 단계든 모두 함께 들어야, 관계없는 말이 인사나 허락 구하기로 잘못 들리지 않는다
+const josa = (w, a, b) => w + ((w.charCodeAt(w.length - 1) - 0xac00) % 28 ? a : b);
+export function questionList(j, extra = []) {
+  const qs = j.qs.flatMap((q) => [q, q.more]).flatMap((c) => [c.q, ...(SAY[c.q] || [])]), who = josa(j.name, '은', '는'), be = josa(j.name, '이', '가');
+  return [...qs, ...qs.filter((q) => /^(무슨|어떤 일|언제)/.test(q)).map((q) => who + ' ' + q), ...qs.filter((q) => q.startsWith('되려면')).map((q) => be + ' ' + q), ...HELLO, ...CONSENT, ...THANKS, ...RUDE, j.bad.q, ...extra];
+}
+// 들린 조각을 목록의 가장 비슷한 문장으로 되돌린다. 비슷한 문장이 없으면 관계없는 말로 보고 null
+export function nearest(text, list) {
+  let best = null, top = 0.6; const t = flat(text);
+  for (const p of list) { const f = flat(p), s = f === t ? 2 : Math.min(t.length, f.length) / Math.max(t.length, f.length) < 0.65 ? 0 : alike(t, f); if (s > top) { top = s; best = p; } }
+  return best;
+}
+
+const TAP = URL.createObjectURL(new Blob([`registerProcessor('tap', class extends AudioWorkletProcessor { constructor() { super(); this.b = new Float32Array(2048); this.n = 0; } process(i) { const c = i[0][0]; if (c) for (const v of c) { this.b[this.n++] = v; if (this.n === 2048) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; } });`], { type: 'text/javascript' }));
+
 export class Talk {
   constructor() {
-    this.onText = null; this.onLive = null; this.rec = null; this.canHear = !!SR; this.vr = false;
-    this.box = $('say'); this.mic = $('mic'); this.mic.hidden = !SR;
+    this.onText = null; this.onLive = null; this.vr = false; this.list = []; this.voice = new Voice(); this.state = 'off'; this.run = null;
+    this.canHear = !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.caches);
+    this.box = $('say'); this.mic = $('mic'); this.mic.hidden = !this.canHear;
     $('chat').addEventListener('submit', (e) => { e.preventDefault(); this.send(); });
     this.box.addEventListener('input', () => { if (this.vr) this.live(this.box.value); });
     this.box.addEventListener('blur', () => { if (this.vr) this.send(); }); // 퀘스트 키보드는 닫히면 blur가 온다
@@ -31,21 +49,49 @@ export class Talk {
   live(t) { this.note(t); if (this.onLive) this.onLive(t); }
   note(t) { $('hint').textContent = t; }
   show(on) { $('chat').hidden = $('hint').hidden = !on; if (!on) { this.stop(); this.box.value = ''; this.box.blur(); } }
-  ready(on) { this.box.disabled = this.mic.disabled = $('send').disabled = !on; if (!on) this.stop(); else if (!this.vr && matchMedia('(pointer:fine)').matches) this.box.focus({ preventScroll: true }); }
-  type() { this.box.value = ''; this.box.focus(); }
+  ready(on) { this.open = on; this.box.disabled = this.mic.disabled = $('send').disabled = !on; if (!on) this.stop(); else if (!this.vr && matchMedia('(pointer:fine)').matches) this.box.focus({ preventScroll: true }); }
+  type() { this.stop(); this.box.value = ''; this.box.focus(); }
   send() { const t = this.box.value.trim(); this.box.value = ''; if (t && this.onText) this.onText(t); }
-  stop() { const r = this.rec; this.rec = null; this.mic.classList.remove('on'); this.mic.textContent = '말하기'; if (r) r.abort(); }
+  label(t, on) { this.mic.textContent = t; this.mic.classList.toggle('on', !!on); }
+
+  // 음성 인식 준비: 첫 화면의 단추나 첫 '말하기'에서 시작한다
+  async prepare(onStep) {
+    if (this.state === 'ready') return; this.state = 'loading';
+    const step = (p) => { const t = p < 100 ? `음성 인식 내려받는 중 ${p}%` : '음성 인식 준비하는 중'; onStep?.(t); if (this.waiting) this.live(t + '. 그동안 글로 써도 돼요.'); };
+    try { step(0); await this.voice.load(step); this.state = 'ready'; } catch (e) { console.warn('음성 인식 준비 실패', e); this.state = 'off'; throw e; }
+  }
+  async kept() { return this.canHear && this.voice.kept(); }
+  stop() { const r = this.run; this.run = null; this.waiting = false; this.label('말하기'); if (r) { r.close(); r.ear?.cancel(); } }
   async listen() {
-    if (!SR) return; if (this.rec) { this.rec.stop(); return; } // 다시 누르면 말하기를 마친다
-    const r = (this.rec = new SR()); let said = '', fail = '';
-    r.lang = 'ko-KR'; r.interimResults = true; r.maxAlternatives = 1;
-    // 기기 안에서 인식할 수 있으면 말소리를 밖으로 보내지 않는다
-    try { if (SR.available && await SR.available({ langs: ['ko-KR'], processLocally: true }) === 'available') r.processLocally = true; } catch { /* 지원하지 않으면 브라우저 기본 방식 */ }
-    if (this.rec !== r) return;
-    r.onstart = () => { this.mic.classList.add('on'); this.mic.textContent = '듣는 중'; this.live('듣고 있어요. 질문을 말해 보세요.'); };
-    r.onresult = (e) => { if (this.rec !== r) return; said = [...e.results].map((x) => x[0].transcript).join(' ').trim(); this.box.value = said; this.live(said); };
-    r.onerror = (e) => { fail = { 'not-allowed': '마이크 사용이 허락되지 않았어요. 브라우저에서 허락하거나 글자로 써 주세요.', 'service-not-allowed': '이 기기에서는 음성 인식을 쓸 수 없어요. 글자로 써 주세요.', 'audio-capture': '마이크를 찾지 못했어요. 글자로 써 주세요.', 'language-not-supported': '한국어 음성 인식을 쓸 수 없어요. 글자로 써 주세요.', network: '음성 인식에 연결하지 못했어요. 글자로 써 주세요.', aborted: '' }[e.error] ?? '잘 듣지 못했어요. 다시 말해 볼까요?'; };
-    r.onend = () => { if (this.rec !== r) return; this.stop(); if (said) this.send(); else this.live(fail || '잘 듣지 못했어요. 다시 말해 볼까요?'); };
-    try { r.start(); } catch { this.stop(); this.live('음성 인식을 시작하지 못했어요. 글자로 써 주세요.'); }
+    if (!this.canHear || !this.open) return; if (this.run) { this.run.end?.(); return; } // 다시 누르면 말하기를 마친다
+    if (this.state !== 'ready') {
+      if (this.waiting) return; this.waiting = true; this.label('준비 중');
+      try { await this.prepare(); if (this.waiting) this.live('준비됐어요. 말하기를 누르고 질문해 보세요.'); } catch { if (this.waiting) this.live('음성 인식을 준비하지 못했어요. 글로 써 주세요.'); }
+      if (this.waiting) this.label('말하기'); this.waiting = false; return;
+    }
+    const me = (this.run = { close() {} }), list = this.list; let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    catch (e) { if (this.run === me) { this.stop(); this.live(e.name === 'NotAllowedError' ? '마이크 사용이 허락되지 않았어요. 브라우저에서 허락하거나 글로 써 주세요.' : '마이크를 찾지 못했어요. 글로 써 주세요.'); } return; }
+    const ac = new AudioContext({ sampleRate: 16000 }); let shut = false;
+    me.close = () => { if (shut) return; shut = true; stream.getTracks().forEach((t) => t.stop()); ac.close(); };
+    if (this.run !== me) { me.close(); return; }
+    try {
+      await ac.audioWorklet.addModule(TAP); if (this.run !== me) { me.close(); return; }
+      const ear = (me.ear = this.voice.open(list, (t) => { if (this.run === me) this.live('듣는 중: ' + t); })), src = ac.createMediaStreamSource(stream), tap = new AudioWorkletNode(ac, 'tap');
+      let floor = 0.01, spoke = 0, quiet = 0, time = 0;
+      me.end = async () => {
+        if (me.ended) return; me.ended = true; me.close(); this.label('알아보는 중'); this.live('무슨 말인지 알아보는 중이에요.');
+        const r = await ear.finish(); me.ear = null; if (this.run !== me) return; this.stop();
+        const said = r.sure >= 0.7 && nearest(r.text, list);
+        if (!said) { this.live('잘 듣지 못했어요. 카드의 질문을 보고 다시 말해 볼까요?'); return; }
+        this.live(said); if (this.onText) this.onText(said);
+      };
+      tap.port.onmessage = ({ data }) => { // 128ms마다: 말이 끝나고 1.2초 조용하면 마친다
+        if (me.ended) return; ear.feed(data); let e = 0; for (const v of data) e += v * v; e = Math.sqrt(e / data.length); time += 0.128;
+        const loud = e > Math.max(0.008, floor * 2.5); if (loud) { spoke += 0.128; quiet = 0; } else { floor += (e - floor) * 0.1; quiet += 0.128; }
+        if ((spoke > 0.25 && quiet > 1.2) || time > 14 || (spoke <= 0.25 && time > 8)) me.end();
+      };
+      src.connect(tap); await ac.resume(); this.label('듣는 중', true); this.live('듣고 있어요. 질문을 말해 보세요.');
+    } catch (e) { console.warn(e); if (this.run === me) { this.stop(); this.live('마이크를 시작하지 못했어요. 글로 써 주세요.'); } else me.close(); }
   }
 }

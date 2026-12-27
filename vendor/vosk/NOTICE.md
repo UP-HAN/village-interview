@@ -1,0 +1,3 @@
+- `vosk.js`: vosk-browser 0.0.8 (Apache-2.0, https://github.com/ccoreilly/vosk-browser). 고친 점: IndexedDB 저장 단계를 빼고, 모델을 읽은 뒤 임시 파일을 지움
+- `ko.tar.gz`: vosk-model-small-ko-0.22 (Apache-2.0, https://alphacephei.com/vosk/models). 압축 형식만 바꿈
+- `words.txt`: 위 모델의 낱말 목록에서 한글로만 된 여섯 글자 이하 낱말을 뽑은 것
