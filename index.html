@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>마을 직업인 가상 면담</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#bfe3f2;font-family:"Pretendard","Noto Sans KR","Malgun Gothic",sans-serif;color:#26323a;word-break:keep-all}
+#stage canvas{display:block;touch-action:none}
+#title{position:fixed;inset:0;display:grid;place-items:center;padding:20px;overflow:auto}#title[hidden],#bar[hidden],button[hidden]{display:none}
+.box{background:#fffaf0;border-radius:24px;padding:36px 44px;max-width:600px;text-align:center;box-shadow:0 18px 50px rgba(40,60,70,.25)}
+h1{margin:0 0 10px;font-size:clamp(28px,5vw,42px);letter-spacing:-.02em}p{margin:0 0 22px;font-size:19px;line-height:1.6;color:#4d5b63}
+.row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+button{font-family:inherit;font-weight:800;font-size:20px;line-height:1;border:0;border-radius:16px;padding:19px 30px;min-height:58px;color:#fff;background:#c94f25;cursor:pointer}button:disabled{background:#7d8a91;cursor:wait}#vr{background:#2b6f72}
+button:focus-visible{outline:4px solid #26323a;outline-offset:3px}
+#note{font-size:16px;margin:20px 0 0}#bar{position:fixed;left:16px;bottom:16px}#bar button{font-size:16px;padding:12px 18px;min-height:44px;background:rgba(38,50,58,.85)}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/"}}</script></head>
+<body><div id="stage"></div>
+<main id="title"><div class="box"><h1>마을 직업인 가상 면담</h1><p>우리 마을에서 일하는 분을 만나 궁금한 점을 여쭤보고, 들은 내용을 정리해 봅시다.</p>
+<div class="row"><button id="vr" hidden>VR로 시작</button><button id="play" disabled>마을 불러오는 중</button></div>
+<p id="note">마우스나 손가락으로 카드를 끌어 옮기세요. 빈 곳을 끌면 주위를 둘러볼 수 있습니다.</p></div></main>
+<div id="bar" hidden><button id="home">처음으로</button></div>
+<script type="module" src="./js/main.js"></script></body></html>
