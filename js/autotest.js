@@ -9,6 +9,7 @@ async function drag(it, z) { const a = at(it), b = zat(z); ev('pointerdown', a);
 async function tap(it) { const a = at(it); ev('pointerdown', a); await S(30); ev('pointerup', a); }
 async function until(f, ms = 9000) { const t = performance.now(); for (;;) { const r = f(); if (r) return r; if (performance.now() - t > ms) throw Error('시간 초과: ' + f); await S(50); } }
 const items = () => [...__vi.input.items].filter((i) => i.userData.enabled), zone = () => __vi.input.zones.find((z) => z.enabled), btn = () => items().find((i) => i.userData.onClick);
+const go = () => items().find((i) => i.userData.onClick && !i.userData.give);
 const off = () => items().map(at).filter(([x, y]) => x < 0 || y < 0 || x > innerWidth || y > innerHeight).length;
 export async function run(id, stopAt) {
   const log = []; __vi.renderer.domElement.setPointerCapture = () => {};
@@ -21,8 +22,8 @@ export async function run(id, stopAt) {
   for (const c of items().filter((i) => !i.userData.bad).slice(0, 3)) { await drag(c, zone()); await S(250); }
   if (stopAt === 'questions') return log; await tap(await until(btn));
   await until(() => __vi.stage === 'interview'); let n = 0;
-  while (n < 12) { await until(() => (zone() && items().some((i) => i.userData.give)) || btn(), 12000); if (btn()) break; await S(350); note('면담' + (n + 1) + ' 카드' + items().length); await drag(items().find((i) => i.userData.give), zone()); n++; await S(500); if (stopAt === 'interview' && n === 3) return log; }
-  log.push('건넨 카드 ' + n); await tap(btn());
+  while (n < 12) { await until(() => (!document.getElementById('say').disabled && items().some((i) => i.userData.give)) || go(), 12000); if (go()) break; await S(350); note('면담' + (n + 1) + ' 카드' + items().length); document.getElementById('say').value = items().find((i) => i.userData.give).userData.o.t.q; document.getElementById('chat').requestSubmit(); n++; await S(500); if (stopAt === 'interview' && n === 3) return log; }
+  log.push('주고받은 말 ' + n); await tap(go());
   await until(() => __vi.stage === 'organize' && items().some((i) => i.userData.e)); await S(500); note('정리');
   const wrong = items()[0], wz = __vi.input.zones.find((z) => z.e !== wrong.userData.e); await drag(wrong, wz); await S(500); log.push('틀린 답 거절: ' + wz.enabled); if (stopAt === 'organize') return log;
   for (const c of items().filter((i) => i.userData.e)) { await drag(c, __vi.input.zones.find((z) => z.e === c.userData.e)); await S(250); }

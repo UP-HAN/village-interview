@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { JOBS, TEXT } from './data.js';
 import { makePanel, makeCard, sound, wakeAudio } from './ui.js';
 import { Input } from './input.js';
+import { Talk, findQuestion, isRude, isHello, isConsent, isThanks } from './talk.js';
 
 const EYE = 1.45, V = (x, y, z) => new THREE.Vector3(x, y, z), rad = THREE.MathUtils.degToRad;
 // 다시 시작하면(epoch가 바뀌면) 기다리던 이전 흐름은 깨어나지 않는다
@@ -28,6 +29,7 @@ const fade = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 8), new THREE.Mesh
 fade.renderOrder = 999; fade.visible = false; camera.add(fade);
 
 const input = new Input({ renderer, camera, rig, scene, ui });
+const talk = new Talk();
 const chars = {}, done = new Set(); let table = null, hands = null, lift = 0, station = { pos: V(0, 0, 0), yaw: 0 }, epoch = 0, stage = 'title', fadeTo = 0, talkUntil = 0, waveUntil = 0, current = null;
 
 // ---------- 모델 ----------
@@ -84,7 +86,7 @@ async function go(pos, yaw) { fadeTo = 1; fade.visible = true; await wait(380); 
 const fadeIn = () => { fadeTo = 0; };
 
 let tableObj = null, bubble = null, guide = null;
-function clearUI() { input.clear(); input.free = false; input.onGround = null; tableObj = bubble = guide = null; for (const c of [...ui.children]) c.free ? c.free() : c.removeFromParent(); }
+function clearUI() { talk.show(false); talk.onText = talk.onLive = null; input.clear(); input.free = false; input.onGround = null; tableObj = bubble = guide = null; for (const c of [...ui.children]) c.free ? c.free() : c.removeFromParent(); }
 function put(mesh, x, y, z) { mesh.position.set(x, y, z); ui.add(mesh); return mesh; }
 function setTable() { tableObj = table.clone(true); tableObj.position.set(0, -lift, -0.72); tableObj.scale.y = (0.96 + lift) / 0.8; ui.add(tableObj); }
 function say(tag, text) {
@@ -225,37 +227,64 @@ function speak(j, q, a) {
 }
 async function interview(j, qs) {
   await go(dirOf(j).multiplyScalar(6.6), -rad(j.angle)); stage = 'interview'; current = j.id; setTable(); sideMenu(); fadeIn();
-  const ring = makePanel(0.4, 0.13); ring.draw({ bg: 'rgba(255,250,240,.82)', border: TEAL, dash: true, blocks: [{ t: '여기로 건네기', size: 0.032, weight: 800, color: TEAL }] });
-  const zn = zone(ring, 0, 1.235, -0.85, { angle: 0.2 });
+  const zn = { enabled: false }; // 지금 질문을 받을 수 있는지
   const tip = put(makePanel(0.86, 0.06), 0, 1.05, -0.56); tip.rotation.x = -0.5;
-  const hint = (t) => tip.draw({ bg: 'rgba(38,50,58,.9)', blocks: [{ t, size: 0.03, weight: 700, color: '#fff' }] });
+  tip.visible = renderer.xr.isPresenting; talk.vr = renderer.xr.isPresenting; talk.show(true); talk.ready(false);
+  const hint = (t) => { talk.note(t); drawTip(t); };
+  const drawTip = (t) => tip.draw({ bg: 'rgba(38,50,58,.9)', blocks: [{ t, size: 0.03, weight: 700, color: '#fff' }] });
+  talk.onLive = drawTip;
+  // VR 안에서는 말하기·키보드 단추를 오른쪽에 둔다
+  const vrBtns = [];
+  if (talk.vr) {
+    if (talk.canHear) vrBtns.push(button('말하기', 0.6, 1.3, -0.5, () => talk.listen(), { w: 0.22, h: 0.075, bg: '#2b6f72', size: 0.028 }));
+    if (renderer.xr.getSession().isSystemKeyboardSupported) vrBtns.push(button('키보드로 묻기', 0.6, 1.2, -0.5, () => { talk.type(); hint('키보드로 질문을 쓰고 완료를 눌러 보세요.'); }, { w: 0.22, h: 0.075, bg: '#2b6f72', size: 0.026 }));
+    for (const b of vrBtns) b.rotation.y = -0.85;
+  }
+  const mute = talk.vr && !vrBtns.length; // 마이크도 키보드도 없는 헤드셋에서만 카드를 눌러 묻는다
+  const again = (t, h) => { speak(j, t, h); };
+  // 말이나 글을 카드와 연결한다. 준비한 질문이 아니어도 아는 내용이면 답하고, 모르면 다시 묻도록 돕는다
+  const hear = (t, cs) => {
+    if (!zn.enabled) return; const by = (f) => cs.find((c) => f(c.userData.o)), only = cs.length === 1 && cs[0].userData.o;
+    if (isRude(t)) { sound.no(); again(t, '음, 그건 대답하기가 조금 어렵네요. 다른 질문을 해 줄래요?'); hint('상대가 불편하지 않을 질문으로 바꾸어 볼까요?'); return; }
+    if (only?.t === TEXT.greet) { if (isHello(t)) cs[0].userData.give(t); else { sound.no(); hint('먼저 “안녕하세요?”라고 인사하고 찾아온 까닭을 말해 볼까요?'); } return; }
+    if (only?.t === TEXT.consent) { if (isConsent(t)) cs[0].userData.give(t); else { sound.no(); hint('질문하기 전에 “녹음해도 될까요?”라고 여쭈어볼까요?'); } return; }
+    const boost = new Set(cs.map((c) => c.userData.o.q || c.userData.o.follow).filter(Boolean)), m = findQuestion(t, j, boost);
+    if (m) {
+      const c = by((o) => o.q === m.c || o.follow === m.c); if (c) { c.userData.give(t); return; }
+      again(t, m.c.a); hint('좋은 질문이에요. 준비한 질문도 이어서 여쭈어보세요.'); return;
+    }
+    if (isThanks(t)) { const c = by((o) => o.t === TEXT.thanks); if (c) c.userData.give(t); else { again(t, '저도 고마워요. 더 궁금한 점이 있나요?'); hint('아직 여쭈어보지 않은 질문이 남아 있어요.'); } return; }
+    if (isHello(t)) { again(t, '네, 반가워요. 궁금한 점을 물어보세요.'); return; }
+    sound.no(); again(t, '제가 잘 알아듣지 못했어요. 다른 말로 다시 물어봐 줄래요?'); hint('카드에 적힌 질문을 참고해 말하거나 써 보세요.');
+  };
   const hand1 = (list) => new Promise((ok) => {
     const cs = list.map((o, i) => {
       const c = card(o.t.q, o.color || j.color, o.t.tag), n = list.length; c.rotation.x = -0.2; c.rotation.y = -(i - (n - 1) / 2) * 0.16;
-      const give = async () => {
-        if (!zn.enabled) return; zn.enabled = false; for (const it of cs) it.userData.enabled = false; sound.place(); c.userData.goal.set(0, 1.3, -1.5);
+      const give = async (said) => {
+        if (!zn.enabled) return; zn.enabled = false; talk.ready(false); o.said = said; for (const it of cs) it.userData.enabled = false; sound.place(); c.userData.goal.y += 0.09;
         await wait(420); for (const x of cs) { input.remove(x); x.free(); } ok(o);
       };
-      c.userData.give = give; c.userData.onTap = give; return input.add(c, V((i - (n - 1) / 2) * 0.225, 1.17, -0.62));
+      c.userData.o = o; c.userData.give = give; c.userData.onClick = () => { if (mute) give(); else hint('이 질문을 직접 말하거나 글로 써서 물어보세요.'); }; return input.add(c, V((i - (n - 1) / 2) * 0.225, 1.2, -0.62));
     });
-    zn.enabled = true; input.onDrop = (it) => it.userData.give();
+    zn.enabled = true; talk.onText = (t) => hear(t, cs); talk.ready(true);
   });
   hint('먼저 인사하고 찾아온 까닭을 말해 보세요.');
-  await wait(400); await hand1([{ t: TEXT.greet, color: TEAL }]); waveUntil = performance.now() + 2200; speak(j, '', j.hello); await wait(1500);
-  hint('녹음하기 전에는 상대에게 허락을 구해요.'); await hand1([{ t: TEXT.consent, color: TEAL }]); speak(j, TEXT.consent.q, j.consent); await wait(1500);
+  await wait(400); const g1 = await hand1([{ t: TEXT.greet, color: TEAL }]); waveUntil = performance.now() + 2200; speak(j, g1.said || '', j.hello); await wait(1500);
+  hint('녹음하기 전에는 상대에게 허락을 구해요.'); const g2 = await hand1([{ t: TEXT.consent, color: TEAL }]); speak(j, g2.said || TEXT.consent.q, j.consent); await wait(1500);
   let left = [...qs], more = null; const asked = [];
   while (left.length || more) {
-    hint(more ? '더 궁금한 점을 묻거나 다음 질문을 해 보세요.' : '질문을 건네고 답변을 잘 들어 보세요.');
+    hint(more ? '더 궁금한 점을 여쭙거나 다음 질문을 골라 물어보세요.' : '질문 하나를 골라 말하거나 글로 써서 물어보세요.');
     const list = left.map((q) => ({ t: { q: q.q }, q }));
     if (more) list.unshift({ t: { q: more.q, tag: '더 여쭤보기' }, color: '#8a5fb0', follow: more });
     if (!left.length) list.push({ t: TEXT.thanks, color: TEAL, end: true });
     const o = await hand1(list); if (o.end) { more = null; break; }
-    if (o.follow) { speak(j, o.follow.q, o.follow.a); const e = asked.at(-1); e.more = o.follow; more = null; }
-    else { speak(j, o.q.q, o.q.a); asked.push({ q: o.q }); left = left.filter((x) => x !== o.q); more = o.q.more; }
+    if (o.follow) { speak(j, o.said || o.follow.q, o.follow.a); const e = asked.at(-1); e.more = o.follow; more = null; }
+    else { speak(j, o.said || o.q.q, o.q.a); asked.push({ q: o.q }); left = left.filter((x) => x !== o.q); more = o.q.more; }
     await wait(1800);
     if (!left.length && !more) { hint('면담을 마치며 고마운 마음을 전해 보세요.'); await hand1([{ t: TEXT.thanks, color: TEAL }]); break; }
   }
-  waveUntil = performance.now() + 2500; speak(j, TEXT.thanks.q, j.bye); hint('인사까지 잘 마쳤어요. 들은 내용을 정리해 볼까요?'); zn.enabled = false;
+  waveUntil = performance.now() + 2500; speak(j, TEXT.thanks.q, j.bye); hint('인사까지 잘 마쳤어요. 들은 내용을 정리해 볼까요?'); zn.enabled = false; talk.ready(false);
+  for (const b of vrBtns) { input.remove(b); b.free(); }
   await new Promise((ok) => button('정리하러 가기', 0, 1.2, -0.62, ok));
   return asked;
 }
@@ -348,7 +377,7 @@ $('vr').onclick = async () => {
   try {
     const s = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] });
     s.addEventListener('end', () => { epoch++; lift = 0; stage = 'title'; clearUI(); station = { pos: V(0, 0, 0), yaw: 0 }; setTimeout(() => { placeRig(); resize(); }); fadeTo = 0; $('title').hidden = false; $('bar').hidden = true; });
-    stage = 'enter'; await renderer.xr.setSession(s); xrFrames = 0;
+    stage = 'enter'; enter(); /* 입력창이 화면에 있어야 퀘스트 키보드가 뜬다 */ await renderer.xr.setSession(s); xrFrames = 0;
   } catch (e) { $('note').textContent = 'VR을 시작하지 못했습니다. 헤드셋 연결을 확인해 주세요. (' + e.message + ')'; }
 };
 placeRig(); renderer.setAnimationLoop(animate);
