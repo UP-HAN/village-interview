@@ -14,7 +14,7 @@ const BONES = JOINTS.flatMap((n, i) => (i === 0 ? [] : [[/metacarpal/.test(n) ? 
 export class Input {
   constructor({ renderer, camera, rig, scene, ui }) {
     Object.assign(this, { renderer, camera, rig, scene, ui });
-    this.items = new Set(); this.zones = []; this.onDrop = null;
+    this.items = new Set(); this.zones = []; this.onDrop = null; this.onGround = null; this.free = false; // free: 사방 둘러보기, onGround: 바닥·사람을 가리켰을 때
     this.yaw = 0; this.pitch = -0.1; this.mouse = null; this.hover = null;
     this.initMouse(); this.initXR();
   }
@@ -113,13 +113,14 @@ export class Input {
       if (!down || e.pointerId !== down.id) return;
       const dx = e.clientX - down.x, dy = e.clientY - down.y; down.moved += Math.abs(dx) + Math.abs(dy); down.x = e.clientX; down.y = e.clientY;
       if (down.look) {
-        this.yaw = THREE.MathUtils.clamp(this.yaw + dx * 0.003, -1.5, 1.5);
+        const y = this.yaw + dx * 0.003; this.yaw = this.free ? y : THREE.MathUtils.clamp(y, -1.5, 1.5);
         this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.003, -0.8, 0.6);
       } else drag();
     });
     const up = (e) => {
       if (!down || e.pointerId !== down.id) return;
-      const it = g.held, tap = down.moved < 8; down = null;
+      const it = g.held, tap = down.moved < 8, look = down.look; down = null;
+      if (look && tap && this.onGround && e.type === 'pointerup') { this.onGround(cast(e)); return; }
       if (it && tap && it.userData.onTap) { g.held = null; it.userData.goal.copy(it.userData.home); it.userData.onTap(); return; }
       if (it) { it.position.copy(it.userData.goal); it.updateWorldMatrix(true, true); }
       this.drop(g);
@@ -147,11 +148,13 @@ export class Input {
       ctrl.addEventListener('selectstart', () => {
         wakeAudio(); const p = this.point(g); if (!p) return;
         const n = this.near(p), h = n ? null : this.hit(this.pointRay(g)), it = n || h?.item;
-        if (!it) return;
+        if (!it) { g.aim = !!this.onGround; return; } // 바닥이나 사람을 가리켰다가 놓으면 이동
         this.start(g, it);
         if (g.held) { g.dist = n ? 0 : h.dist; g.off.copy(it.getWorldPosition(v2)).sub(n ? p : this.pointRay(g).at(h.dist, v3)); }
       });
-      ctrl.addEventListener('selectend', () => { if (g.held) this.drop(g); });
+      ctrl.addEventListener('selectend', () => {
+        if (g.aim) { g.aim = false; if (this.onGround) this.onGround(this.pointRay(g)); return; }
+        if (g.held) this.drop(g); });
       return g;
     });
   }
@@ -165,6 +168,12 @@ export class Input {
   }
   pointRay(g) {
     return new THREE.Ray(g.ctrl.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(0, 0, -1).transformDirection(g.ctrl.matrixWorld));
+  }
+  // 지금 바닥을 가리키는 광선(이동할 자리 표시용)
+  aimRay() {
+    if (!this.onGround) return null;
+    if (this.renderer.xr.isPresenting) { const g = this.xr.find((x) => x.aim); return g ? this.pointRay(g) : null; }
+    return this.mouse && !this.mouse.touch && !this.hover ? this.mouse.ray : null;
   }
   drawHand(g) {
     const on = this.isHand(g); g.beads.visible = g.bones.visible = on; g.stick.visible = !!g.src && !g.src.hand;
@@ -192,7 +201,7 @@ export class Input {
       }
       const n = this.near(p); if (n) { hot.add(n); continue; }
       const r = this.pointRay(g), h = this.hit(r);
-      if (h) { hot.add(h.item); g.line.visible = true; g.line.position.copy(r.origin); g.line.lookAt(v1.copy(r.origin).sub(r.direction)); g.line.scale.z = h.dist; }
+      if (h || g.aim) { if (h) hot.add(h.item); g.line.visible = true; g.line.position.copy(r.origin); g.line.lookAt(v1.copy(r.origin).sub(r.direction)); g.line.scale.z = h ? h.dist : 4; }
     }
     this.hover = null;
     if (!vr && this.mouse && !this.mouseGrab.held) { const h = this.hit(this.mouse.ray); if (h) { hot.add(h.item); this.hover = h; } }

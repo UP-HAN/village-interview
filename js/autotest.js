@@ -13,7 +13,9 @@ const off = () => items().map(at).filter(([x, y]) => x < 0 || y < 0 || x > inner
 export async function run(id, stopAt) {
   const log = []; __vi.renderer.domElement.setPointerCapture = () => {};
   const note = (n) => log.push(`${n}: 화면 밖 ${off()}`);
-  const p = await until(() => __vi.stage === 'person' && items().find((i) => i.userData.job?.id === id)); await S(500); note('사람'); await drag(p, zone());
+  await until(() => __vi.stage === 'walk'); await S(600); const c = __vi.chars[id].root, v = c.position.clone().setY(0.9);
+  __vi.input.yaw = Math.atan2(-v.x, -v.z); await S(60); const xy = scr(v.clone()); ev('pointerdown', xy); await S(30); ev('pointerup', xy); // 멀리 있는 사람을 누르면 걸어간다
+  const tb = await until(() => items().find((i) => i.userData.talk?.id === id)); await S(1500); note('말 걸기'); if (stopAt === 'walk') return log; await tap(tb);
   await until(() => __vi.stage === 'questions' && items().length === 5); await S(500); note('질문');
   const bad = items().find((i) => i.userData.bad), z0 = zone(); await drag(bad, z0); await S(400); log.push('불편한 질문 거절: ' + !z0.card);
   for (const c of items().filter((i) => !i.userData.bad).slice(0, 3)) { await drag(c, zone()); await S(250); }
@@ -25,5 +27,5 @@ export async function run(id, stopAt) {
   const wrong = items()[0], wz = __vi.input.zones.find((z) => z.e !== wrong.userData.e); await drag(wrong, wz); await S(500); log.push('틀린 답 거절: ' + wz.enabled); if (stopAt === 'organize') return log;
   for (const c of items().filter((i) => i.userData.e)) { await drag(c, __vi.input.zones.find((z) => z.e === c.userData.e)); await S(250); }
   await until(() => __vi.stage === 'record' && btn()); await S(700); log.push('기록 완료'); if (stopAt === 'record') return log;
-  await tap(btn()); await until(() => __vi.stage === 'person'); return log;
+  await tap(btn()); await until(() => __vi.stage === 'walk'); return log;
 }

@@ -7,6 +7,7 @@ import { Input } from './input.js';
 
 const EYE = 1.45, V = (x, y, z) => new THREE.Vector3(x, y, z), rad = THREE.MathUtils.degToRad;
 // 다시 시작하면(epoch가 바뀌면) 기다리던 이전 흐름은 깨어나지 않는다
+const $ = (id) => document.getElementById(id);
 const wait = (ms) => { const e = epoch; return new Promise((r) => setTimeout(() => { if (e === epoch) r(); }, ms)); };
 const INK = '#26323a', SOFT = '#5b6a72', PAPER = '#fffaf0', ACCENT = '#e2683c', TEAL = '#2f7d80';
 
@@ -56,10 +57,9 @@ async function load() {
   for (const j of JOBS) {
     const root = town?.getObjectByName(`CHAR_${j.id}`) || standInChar(j); root.removeFromParent();
     const part = (n) => root.getObjectByName(`CHAR_${j.id}_${n}`);
-    const mini = root.clone(true); mini.traverse((o) => { if (o.isMesh) o.castShadow = false; });
     part('head').traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = false; }); // 모자 그늘이 얼굴을 가리지 않게
     root.position.copy(dirOf(j)).multiplyScalar(8.6); root.rotation.y = -rad(j.angle); scene.add(root);
-    chars[j.id] = { root, mini, head: part('head'), armL: part('armL'), armR: part('armR'), seed: Math.random() * 9 };
+    chars[j.id] = { root, head: part('head'), armL: part('armL'), armR: part('armR'), seed: Math.random() * 9 };
     const sign = makePanel(2.5, 0.48, { ppm: 260, order: 0 });
     sign.draw({ blocks: [{ t: j.place, size: 0.27, weight: 800, color: '#3b2f28' }] }); sign.material.depthWrite = false;
     sign.position.copy(dirOf(j)).multiplyScalar(10.66).setY(3.3); sign.rotation.y = -rad(j.angle); scene.add(sign);
@@ -84,7 +84,7 @@ async function go(pos, yaw) { fadeTo = 1; fade.visible = true; await wait(380); 
 const fadeIn = () => { fadeTo = 0; };
 
 let tableObj = null, bubble = null, guide = null;
-function clearUI() { input.clear(); tableObj = bubble = guide = null; for (const c of [...ui.children]) c.free ? c.free() : c.removeFromParent(); }
+function clearUI() { input.clear(); input.free = false; input.onGround = null; tableObj = bubble = guide = null; for (const c of [...ui.children]) c.free ? c.free() : c.removeFromParent(); }
 function put(mesh, x, y, z) { mesh.position.set(x, y, z); ui.add(mesh); return mesh; }
 function setTable() { tableObj = table.clone(true); tableObj.position.set(0, -lift, -0.72); tableObj.scale.y = (0.96 + lift) / 0.8; ui.add(tableObj); }
 function say(tag, text) {
@@ -107,28 +107,82 @@ function sideMenu() {
 }
 const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [a[i], a[k]] = [a[k], a[i]]; } return a; };
 
-// ---------- 1 준비: 만날 사람 고르기 ----------
-async function choosePerson() {
-  await go(V(0, 0, 0), 0); stage = 'person'; current = null; setTable(); sideMenu();
-  say('1 준비 · 만날 사람 정하기', done.size ? '다음에는 누구를 만나 볼까요?' : '누구를 만나 볼까요? 인형을 집어 위로 옮겨 보세요.');
-  const spot = makePanel(0.36, 0.3); spot.draw({ bg: 'rgba(255,250,240,.86)', border: TEAL, dash: true, blocks: [{ t: '만날 사람', size: 0.034, color: TEAL, weight: 800 }, { t: '여기에 놓기', size: 0.022, color: SOFT }] });
-  zone(spot, 0, 1.4, -0.95, { angle: 0.2 }); fadeIn();
-  return new Promise((ok) => {
-    JOBS.forEach((j, i) => {
-      const g = new THREE.Group(), m = chars[j.id].mini.clone(true); m.scale.setScalar(0.15); g.add(m);
-      const lab = makePanel(0.19, 0.058); lab.draw({ bg: done.has(j.id) ? '#e4efe2' : PAPER, border: j.color, blocks: [{ t: j.name + (done.has(j.id) ? ' ✓' : ''), size: 0.0255, weight: 800 }] });
-      lab.position.set(0, 0.03, 0.085); g.add(lab);
-      g.userData.half = V(0.1, 0.14, 0.08); g.userData.center = V(0, 0.125, 0); g.free = () => { g.removeFromParent(); lab.free(); };
-      const choose = async () => { if (!input.items.has(g)) return; for (const it of input.items) it.userData.enabled = false; sound.place(); g.userData.goal.set(0, 1.31, -0.9); say('1 준비 · 만날 사람 정하기', `${j.name}을 만나러 갈 거예요.`.replace('제빵사을', '제빵사를').replace('사서을', '사서를')); await wait(1100); ok(j); };
-      g.userData.onTap = choose; g.userData.job = j; g.userData.choose = choose; input.add(g, V((i - 1.5) * 0.25, 1.0, -0.66));
-    });
-    input.onDrop = (it) => it.userData.choose();
+// ---------- 마을을 걸어 다니며 만날 사람 찾기 ----------
+const REACH = 7.4, NEAR = 3.1; // 걸을 수 있는 광장 반지름, 말을 걸 수 있는 거리(m)
+const keys = new Set(); let walkTo = null, turnTo = null, snapReady = true;
+const marker = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.3, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xe2683c, transparent: true, opacity: 0.85, depthWrite: false }));
+marker.visible = false; scene.add(marker);
+const headPos = () => camera.getWorldPosition(V(0, 0, 0)).setY(0);
+const spotOf = (j) => dirOf(j).multiplyScalar(6.6);
+// 가리킨 곳: 사람이면 그 앞자리, 바닥이면 그 자리
+function aimAt(ray) {
+  for (const j of JOBS) { const c = chars[j.id].root.position; if (ray.distanceSqToSegment(V(c.x, 0.2, c.z), V(c.x, 1.6, c.z)) < 0.12) return { pos: spotOf(j), job: j }; }
+  const p = ray.intersectPlane(new THREE.Plane(V(0, 1, 0), 0), V(0, 0, 0));
+  return p && p.length() < 11 ? { pos: p.clampLength(0, REACH) } : null;
+}
+function travel(ray) {
+  const a = aimAt(ray); if (!a) return; sound.pick();
+  if (renderer.xr.isPresenting) { rig.position.add(a.pos.clone().sub(headPos())); rig.position.y = 0; rig.updateMatrixWorld(true); fade.material.opacity = 1; fade.visible = true; fadeTo = 0; }
+  else { walkTo = a.pos; turnTo = a.job ? -rad(a.job.angle) : null; }
+}
+addEventListener('keydown', (e) => { if (/^(Key[WASD]|Arrow)/.test(e.code) && stage === 'walk') { keys.add(e.code); e.preventDefault(); } });
+addEventListener('keyup', (e) => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
+function walkStep(dt) {
+  marker.visible = false; if (stage !== 'walk') return;
+  const on = (...c) => c.some((k) => keys.has(k)); let x = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'), z = on('KeyS', 'ArrowDown') - on('KeyW', 'ArrowUp'), speed = 2.6;
+  if (renderer.xr.isPresenting) {
+    speed = 1.7;
+    for (const g of input.xr) {
+      const ax = g.src?.hand ? null : g.src?.gamepad?.axes; if (!ax || ax.length < 4) continue;
+      if (g.src.handedness === 'left') { if (Math.hypot(ax[2], ax[3]) > 0.2) { x = ax[2]; z = ax[3]; } }
+      else if (Math.abs(ax[2]) < 0.3) snapReady = true;
+      else if (Math.abs(ax[2]) > 0.7 && snapReady) { snapReady = false; const h = headPos(); rig.rotation.y -= Math.sign(ax[2]) * Math.PI / 6; rig.updateMatrixWorld(true); rig.position.add(h.sub(headPos())); }
+    }
+  }
+  const step = V(0, 0, 0), h = headPos();
+  if (x || z) {
+    walkTo = turnTo = null; const f = camera.getWorldDirection(V(0, 0, 0)).setY(0).normalize();
+    step.addScaledVector(f, -z).add(V(-f.z, 0, f.x).multiplyScalar(x)).clampLength(0, 1).multiplyScalar(speed * dt);
+  } else if (walkTo) { step.copy(walkTo).sub(h); if (step.length() < 0.03) walkTo = null; step.clampLength(0, speed * 1.2 * dt); }
+  if (step.lengthSq()) { const to = h.clone().add(step); if (to.length() > REACH && to.length() > h.length()) to.clampLength(0, REACH); rig.position.add(to.sub(h)); rig.updateMatrixWorld(true); }
+  if (turnTo !== null) { const d = Math.atan2(Math.sin(turnTo - input.yaw), Math.cos(turnTo - input.yaw)); input.yaw += d * (1 - Math.exp(-dt * 4)); if (Math.abs(d) < 0.01) turnTo = null; }
+  const r = input.aimRay(), a = r && aimAt(r); if (a) { marker.visible = true; marker.position.copy(a.pos).setY(0.04); }
+}
+async function findPerson() {
+  await go(V(0, 0, 0), 0); ui.position.set(0, 0, 0); ui.rotation.y = 0; input.pitch = -0.06; current = null; keys.clear(); walkTo = turnTo = null;
+  const board = put(makePanel(2.5, 0.52, { ppm: 480 }), 0, 2.45, -3.7), left = JOBS.length - done.size;
+  board.draw({ bg: '#26323a', radius: 0.06, pad: 0.05, blocks: [{ t: '마을 둘러보기', size: 0.075, weight: 700, color: '#ffd27a' }, { t: !done.size ? '만나고 싶은 분을 찾아가 말을 걸어 보세요.' : left ? `아직 만나지 않은 분이 ${left}명 있어요.` : '모두 만났어요. 다시 찾아가도 좋아요.', size: 0.115, weight: 800, color: '#fff' }] });
+  stage = 'walk'; input.free = true; input.onGround = travel; fadeIn();
+  const j = await new Promise((ok) => {
+    for (const j of JOBS) {
+      const p = chars[j.id].root.position, tag = put(makePanel(0.62, 0.17, { ppm: 700 }), p.x, 1.86, p.z);
+      tag.draw({ bg: PAPER, border: j.color, line: 0.009, radius: 0.05, blocks: [{ t: j.name + (done.has(j.id) ? ' ✓' : ''), size: 0.085, weight: 800 }] });
+      const at = dirOf(j).multiplyScalar(8.0), b = button('말 걸기', at.x, 1.12, at.z, () => ok(j), { w: 0.52, h: 0.17, size: 0.075 });
+      Object.assign(b.userData, { talk: j, tag, enabled: false }); b.visible = false;
+    }
   });
+  stage = 'meet'; input.onGround = null; keys.clear(); walkTo = null; current = j.id; waveUntil = performance.now() + 2200; talkUntil = performance.now() + 2200; sound.talk();
+  for (const b of input.items) { b.userData.enabled = false; b.visible = false; if (b.userData.talk === j) b.userData.tag.visible = false; }
+  const p = chars[j.id].root.position, say1 = put(makePanel(1.5, 0.3, { ppm: 700 }), p.x, 1.98, p.z); say1.lookAt(headPos().setY(1.98));
+  say1.draw({ bg: '#fff', border: j.color, radius: 0.06, line: 0.012, pad: 0.04, blocks: [{ t: '저를 찾아왔군요! 궁금한 점을 먼저 정리해 볼까요?', size: 0.075, weight: 700 }] });
+  await wait(2600); return j;
+}
+// 가까이 가면 '말 걸기'가 나타나고, 그 사람이 나를 바라본다
+function villagers(dt) {
+  const h = headPos(), k = 1 - Math.exp(-dt * 5);
+  for (const j of JOBS) {
+    const c = chars[j.id]; if (!c) continue; const p = c.root.position, near = stage === 'walk' && h.distanceTo(p) < NEAR;
+    const want = near || (stage === 'meet' && current === j.id) ? Math.atan2(h.x - p.x, h.z - p.z) : -rad(j.angle), d = want - c.root.rotation.y;
+    c.root.rotation.y += Math.atan2(Math.sin(d), Math.cos(d)) * k;
+  }
+  if (stage !== 'walk') return;
+  for (const b of input.items) { const j = b.userData.talk; if (!j) continue; const far = h.distanceTo(chars[j.id].root.position), near = far < NEAR; const k2 = THREE.MathUtils.clamp(far / 3.2, 1, 2.2); b.userData.tag.scale.setScalar(k2); b.userData.tag.position.y = 1.78 + 0.085 * k2; // 멀수록 이름표를 키운다
+    b.userData.enabled = b.visible = near; b.rotation.y = b.userData.tag.rotation.y = Math.atan2(h.x - b.position.x, h.z - b.position.z); }
 }
 
 // ---------- 1 준비: 질문 셋 고르기 ----------
 async function chooseQuestions(j) {
-  await go(V(0, 0, 0), 0); stage = 'questions'; setTable(); sideMenu();
+  await go(spotOf(j), -rad(j.angle)); stage = 'questions'; current = null; setTable(); sideMenu();
   const base = `면담 목적: ${j.name}의 일과 보람 알아보기`; say('1 준비 · 질문 고르기', `${j.name}에게 물어볼 질문을 세 개 골라 보세요.`);
   const goal = put(makePanel(0.8, 0.05), 0, 1.56, -0.95); goal.draw({ bg: '#fffaf0', pad: 0.004, blocks: [{ t: base, size: 0.029, weight: 700, color: TEAL }] });
   const slots = [0, 1, 2].map((i) => {
@@ -247,7 +301,7 @@ async function organize(j, asked) {
 async function start() {
   const me = ++epoch, live = (x) => (me === epoch ? x : new Promise(() => {})); // 다시 시작하면 이전 흐름은 멈춘다
   for (;;) {
-    const j = await live(await choosePerson()); const qs = await live(await chooseQuestions(j));
+    const j = await live(await findPerson()); const qs = await live(await chooseQuestions(j));
     const asked = await live(await interview(j, qs)); await live(await organize(j, asked)); await live(0);
   }
 }
@@ -258,7 +312,7 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05), now = performance.now(), t = now / 1000;
   if (renderer.xr.isPresenting) { if (xrFrames >= 0 && ++xrFrames === 12) { xrFrames = -1; recenter(); start(); } }
   else { camera.rotation.set(input.pitch, input.yaw, 0); if (stage === 'title') { rig.rotation.y = Math.sin(t * 0.12) * 0.5; } }
-  input.update(dt);
+  walkStep(dt); villagers(dt); input.update(dt); $('tip').hidden = stage !== 'walk';
   for (const j of JOBS) {
     const c = chars[j.id]; if (!c?.head) continue; const s = t + c.seed, me = current === j.id, talk = me && now < talkUntil, wave = me && now < waveUntil, k = 1 - Math.exp(-dt * 8);
     const to = (o, x, z) => { if (!o) return; o.rotation.x += (x - o.rotation.x) * k; o.rotation.z += (z - o.rotation.z) * k; };
@@ -286,7 +340,6 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 // ---------- 첫 화면 ----------
-const $ = (id) => document.getElementById(id);
 const enter = () => { $('title').hidden = true; $('bar').hidden = false; };
 $('play').onclick = () => { wakeAudio(); enter(); start(); };
 $('home').onclick = () => start();
@@ -301,5 +354,5 @@ $('vr').onclick = async () => {
 placeRig(); renderer.setAnimationLoop(animate);
 await load();
 $('play').disabled = false; $('play').textContent = '화면으로 시작';
-if (navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false)) { $('vr').hidden = false; $('note').textContent = '헤드셋에서는 두 손을 눈앞에 들고 엄지와 검지로 집으세요.'; }
+if (navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false)) { $('vr').hidden = false; $('note').textContent = '헤드셋에서는 가고 싶은 곳을 가리키고 엄지와 검지를 맞댔다 떼면 이동합니다.'; }
 window.__vi = { frame: animate, input, ui, camera, chars, renderer, scene, get stage() { return stage; } }; // 점검용

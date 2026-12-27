@@ -10,12 +10,12 @@ h1{margin:0 0 10px;font-size:clamp(28px,5vw,42px);letter-spacing:-.02em}p{margin
 .row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
 button{font-family:inherit;font-weight:800;font-size:20px;line-height:1;border:0;border-radius:16px;padding:19px 30px;min-height:58px;color:#fff;background:#c94f25;cursor:pointer}button:disabled{background:#7d8a91;cursor:wait}#vr{background:#2b6f72}
 button:focus-visible{outline:4px solid #26323a;outline-offset:3px}
-#note{font-size:16px;margin:20px 0 0}#bar{position:fixed;left:16px;bottom:16px}#bar button{font-size:16px;padding:12px 18px;min-height:44px;background:rgba(38,50,58,.85)}
+#note{font-size:16px;margin:20px 0 0}#bar{position:fixed;left:16px;right:16px;bottom:16px;display:flex;gap:12px;align-items:center;pointer-events:none}#bar button{pointer-events:auto;flex:none}#tip{background:rgba(255,250,240,.93);border-radius:14px;padding:11px 16px;font-size:16px;font-weight:700;line-height:1.4}#tip[hidden]{display:none}#bar button{font-size:16px;padding:12px 18px;min-height:44px;background:rgba(38,50,58,.85)}
 </style>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/"}}</script></head>
 <body><div id="stage"></div>
 <main id="title"><div class="box"><h1>마을 직업인 가상 면담</h1><p>우리 마을에서 일하는 분을 만나 궁금한 점을 여쭤보고, 들은 내용을 정리해 봅시다.</p>
 <div class="row"><button id="vr" hidden>VR로 시작</button><button id="play" disabled>마을 불러오는 중</button></div>
-<p id="note">마우스나 손가락으로 카드를 끌어 옮기세요. 빈 곳을 끌면 주위를 둘러볼 수 있습니다.</p></div></main>
-<div id="bar" hidden><button id="home">처음으로</button></div>
+<p id="note">방향키로 걷거나 가고 싶은 곳을 눌러 이동하세요. 사람에게 다가가면 말을 걸 수 있습니다.</p></div></main>
+<div id="bar" hidden><button id="home">처음으로</button><span id="tip" hidden>걷기: 방향키나 WASD, 또는 바닥·사람 누르기 / 둘러보기: 화면 끌기</span></div>
 <script type="module" src="./js/main.js"></script></body></html>
